@@ -34,7 +34,7 @@
 	"scripts": {
 		"build": "tsc && tsc -p tsconfig.cjs.json && node -e \"require('fs').writeFileSync('out/cjs/package.json', JSON.stringify({ type: 'commonjs' }) + '\\n')\"",
 		"prepare": "tsc && tsc -p tsconfig.cjs.json && node -e \"require('fs').writeFileSync('out/cjs/package.json', JSON.stringify({ type: 'commonjs' }) + '\\n')\"",
-		"test": "vitest run",
+		"test": "npm run build && vitest run",
 		"bench": "node bench/run.mjs"
 	},
 	"devDependencies": {
