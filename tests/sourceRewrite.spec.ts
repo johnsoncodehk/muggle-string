@@ -440,7 +440,7 @@ describe('runs', () => {
 		expect(collect(view(rewrite))).toEqual([{ source: s, start: 0, end: 3, data: 'body' }]);
 	});
 
-	test('a slice that is not placed does not render, with the code in it, which unrendered tells whatever renders', () => {
+	test('a slice that is not placed does not render, with the code in it, which unrendered tells until it renders', () => {
 		const rewrite = createRewrite(s, 'abcdef');
 		const body = view(rewrite);
 		const placed = rewrite.cut(0, 1, { data: 'placed' });
@@ -448,38 +448,37 @@ describe('runs', () => {
 		rewrite.insertBefore(0, 'x');
 		rewrite.insertBefore(3, 'y');
 		rewrite.insertAfter(6, ['z', placed]);
-		expect(rewrite.unrendered()).toEqual([unplaced]);
+		expect(rewrite.unrendered()).toEqual([placed, unplaced]);
 		// the code before the char 0 is of the slice that holds it
 		expect(render(body)).toBe('befzxa');
-		expect(render(unplaced)).toBe('cyd');
 		expect(rewrite.unrendered()).toEqual([unplaced]);
+		// a slice that its consumer renders by itself, between its views, has rendered
+		expect(render(unplaced)).toBe('cyd');
+		expect(rewrite.unrendered()).toEqual([]);
 	});
 
-	test('unrendered tells the slices that no view reaches from where they are placed', () => {
+	test('unrendered tells the slices that no render has rendered, by a view that reaches their place or by a slice', () => {
 		const rewrite = createRewrite(s, 'abcdefghij');
 		const lost = rewrite.cut(0, 2, { data: 'lost' });
 		const inLost = rewrite.cut(2, 3, { data: 'inLost' });
-		const inBoth = rewrite.cut(3, 4, { data: 'inBoth' });
-		const inPlaceholder = rewrite.cut(6, 7, { data: 'inPlaceholder' });
+		const early = rewrite.cut(3, 4, { data: 'early' });
+		const late = rewrite.cut(6, 7, { data: 'late' });
 		// in the code of a slice that is placed nowhere
-		rewrite.insertBefore(1, [inLost, inBoth]);
-		expect(rewrite.unrendered()).toEqual([lost, inLost, inBoth, inPlaceholder]);
-		// in code that a view renders too
-		rewrite.insertBefore(9, inBoth);
-		expect(rewrite.unrendered()).toEqual([lost, inLost, inPlaceholder]);
-		// in the placeholder of a cut out of all cuts, which a view renders
-		const outer = rewrite.cut(7, 8, { data: 'outer', placeholder: inPlaceholder });
-		expect(rewrite.unrendered()).toEqual([lost, inLost, outer]);
-		// a later cut around a place makes its own render the renderer of the code there
-		const around = rewrite.cut(5, 10, { data: 'around' });
-		expect(rewrite.unrendered()).toEqual([lost, inLost, inBoth, inPlaceholder, outer, around]);
-		// in another rewrite, whose view renders it
-		const other = createRewrite('other', 'xy');
-		other.insertBefore(1, around);
-		expect(rewrite.unrendered()).toEqual([lost, inLost, outer]);
-		rewrite.insertAfter(0, lost);
-		expect(rewrite.unrendered()).toEqual([outer]);
-		expect(render(view(other))).toBe('xfgidjy');
+		rewrite.insertBefore(1, inLost);
+		rewrite.insertBefore(5, early);
+		rewrite.insertBefore(9, late);
+		// a slice that is placed has not rendered before a render reaches its place
+		expect(rewrite.unrendered()).toEqual([lost, inLost, early, late]);
+		expect(render(view(rewrite, 'body', 4, 8))).toBe('edfh');
+		expect(rewrite.unrendered()).toEqual([lost, inLost, late]);
+		// what has rendered stays rendered after an edit
+		rewrite.insertBefore(4, '!');
+		expect(rewrite.unrendered()).toEqual([lost, inLost, late]);
+		// the render of a slice renders the slices placed in its code
+		expect(render(lost)).toBe('acb');
+		expect(rewrite.unrendered()).toEqual([late]);
+		expect(render(view(rewrite))).toBe('!edfhigj');
+		expect(rewrite.unrendered()).toEqual([]);
 	});
 
 	test('a cut that is placed in code in a cut placed elsewhere renders there', () => {
@@ -587,8 +586,11 @@ describe('construction errors', () => {
 		c.insertBefore(1, aCut);
 		expect(() => a.insertBefore(2, cCut)).toThrow(`insertBefore(2, code): the cut 0..3 ${never}`);
 		expect(c.unrendered()).toEqual([cCut]);
+		// a view of one copy renders the slice of another
 		const later = createRewrite(other, 'uv');
 		later.cut(0, 2, { data: 'd', placeholder: cCut });
+		expect(c.unrendered()).toEqual([cCut]);
+		expect(render(view(later))).toBe('xaxyzbcyz');
 		expect(c.unrendered()).toEqual([]);
 	});
 
@@ -953,7 +955,7 @@ describe('properties', () => {
 		expect(nested).toBeGreaterThan(1000);
 	});
 
-	test('random placements of slices in two rewrites throw exactly where a slice would render inside itself, and unrendered tells what no view renders', () => {
+	test('random placements of slices in two rewrites throw exactly where a slice would render inside itself, and unrendered tells what no view rendered', () => {
 		const random = createRandom(6);
 		let refused = 0;
 		let lost = 0;
@@ -1077,12 +1079,18 @@ describe('properties', () => {
 			};
 			const rendered = new Set<string>();
 			rewrites.forEach((rewrite, index) => {
-				expect(rewrite.unrendered()).toEqual(cuts.filter(cut => cut.rewrite === index && !reached(cut)).map(cut => cut.slice));
+				expect(rewrite.unrendered()).toEqual(cuts.filter(cut => cut.rewrite === index).map(cut => cut.slice));
+			});
+			rewrites.forEach((rewrite, index) => {
 				rewrite.render(0, lengths[index]!, piece => {
 					if (typeof piece !== 'string') {
 						rendered.add(piece.data);
 					}
 				}, { data: 'root' });
+			});
+			// a view of either rewrite renders a cut of the other
+			rewrites.forEach((rewrite, index) => {
+				expect(rewrite.unrendered()).toEqual(cuts.filter(cut => cut.rewrite === index && !reached(cut)).map(cut => cut.slice));
 			});
 			// a cut renders text of its own unless the cuts in it hold all of it
 			const ownsChar = (cut: ModelCut) =>

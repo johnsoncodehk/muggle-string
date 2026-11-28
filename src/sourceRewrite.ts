@@ -12,11 +12,10 @@ interface SlicePlaces {
 	/** The range of its cut, which the error of an edit that places it inside itself names. */
 	readonly start: number;
 	readonly end: number;
-	/** Whether it is placed in the code before or after all text, which a view renders. */
-	inView: boolean;
 	/**
-	 * For each other place, in the code of an edit or in a placeholder, what gives the slice that renders the code there
-	 * now, or nothing when a view does: a later cut around the place changes it.
+	 * For each place in the code of an edit at a char or in a placeholder, what gives the slice that renders the code
+	 * there now, or nothing when a view does: a later cut around the place changes it. The code before and after all
+	 * text, which only a view renders, is no such place.
 	 */
 	renderers: (() => PlacedSlice | undefined)[] | undefined;
 }
@@ -91,8 +90,8 @@ export interface SourceRewrite<S extends Source, Data = {}> extends RewriteWrite
 	 * The slice of `start`..`end` (not empty): its text, with the edits of all writers in it, renders where the slice is
 	 * placed, kept text with the other fields of `options`, and `placeholder` takes its place where it is cut from. Cuts are made in any
 	 * order: a cut inside another moves with it, of two cuts of one range the later is inside, and a cut that crosses
-	 * another throws. Text that is not wanted is removed by `replace`; a slice is cut to be placed, and `unrendered`
-	 * tells one that is not.
+	 * another throws. Text that is not wanted is removed by `replace`; a slice is cut to be rendered, and `unrendered`
+	 * tells one that has not.
 	 *
 	 * A slice renders wherever and as often as it is placed and rendered. An edit or a cut that places a slice in code
 	 * that only its own render renders, as in its own range, throws.
@@ -116,9 +115,9 @@ export interface SourceRewrite<S extends Source, Data = {}> extends RewriteWrite
 		...data: {} extends Data ? [data?: Data] : [data: Data]
 	): void;
 	/**
-	 * The slices that no view renders, in cut order: those placed in no code, or only in code that moves with such a
-	 * slice. It tells what the edits place, whatever has rendered: a slice that only its own `render` renders is one of
-	 * them.
+	 * The slices that no render has rendered since their cut, in cut order: those placed nowhere, or only in code that
+	 * no render reached, and not rendered by their own `render` either. A slice that has rendered is not one of them
+	 * after a later edit.
 	 */
 	unrendered(): RewriteSlice<S, Data>[];
 }
@@ -139,7 +138,7 @@ export function createSourceRewrite<
 		cut: (start: number, end: number, options?: RewriteCutOptions<S, Data>) => rewrite.cut(start, end, options),
 		render: (start: number, end: number, sink: Sink<S, Data>, data?: Data) =>
 			rewrite.render(start, end, data, sink),
-		unrendered: () => rewrite.unrendered(),
+		unrendered: () => rewrite.cuts.filter(cut => !cut.rendered),
 	};
 }
 
@@ -313,9 +312,6 @@ class Rewrite<S extends Source, Data> {
 		}
 		// the code before and after all text is at no char: no cut holds it, now or later
 		if (at < 0 || at >= this.content.length) {
-			for (const slice of slices) {
-				slice[placesKey].inView = true;
-			}
 			return code;
 		}
 		const owner = this.ownerAt(at);
@@ -361,34 +357,6 @@ class Rewrite<S extends Source, Data> {
 			children = child.children;
 		}
 		return owner;
-	}
-
-	/**
-	 * The cuts that no view renders: a view renders a cut placed in code out of all cuts, or in the placeholder of an
-	 * outermost cut, and the code and placeholders that a cut renders that a view renders. No cut renders itself, as the
-	 * edits refuse it, so the search ends.
-	 */
-	unrendered() {
-		const known = new Map<PlacedSlice, boolean>();
-		const rendered = (slice: PlacedSlice): boolean => {
-			let is = known.get(slice);
-			if (is === undefined) {
-				const { inView, renderers } = slice[placesKey];
-				is = inView;
-				if (!is && renderers) {
-					for (const renderer of renderers) {
-						const by = renderer();
-						if (!by || rendered(by)) {
-							is = true;
-							break;
-						}
-					}
-				}
-				known.set(slice, is);
-			}
-			return is;
-		};
-		return this.cuts.filter(cut => !rendered(cut));
 	}
 
 	/**
@@ -908,6 +876,8 @@ class Cut<S extends Source, Data> implements RewriteSlice<S, Data> {
 	readonly [placesKey]: SlicePlaces;
 	/** The cuts directly inside, sorted and disjoint. */
 	children: Cut<S, Data>[] | undefined;
+	/** Whether a render has rendered it: a view that reached a place of it, another slice, or its consumer. */
+	rendered = false;
 	/** When frozen, the indexes of the edits and removals of the rewrite at its start and at its end. */
 	firstEdit = 0;
 	firstRemoval = 0;
@@ -924,12 +894,13 @@ class Cut<S extends Source, Data> implements RewriteSlice<S, Data> {
 		readonly data: Data | undefined,
 		readonly placeholder: RewriteCode<S, Data> | undefined,
 	) {
-		this[placesKey] = { start, end, inView: false, renderers: undefined };
+		this[placesKey] = { start, end, renderers: undefined };
 	}
 
 	render(sink: (piece: Piece<RewriteOrigin<S, Data>>) => void) {
 		const { rewrite } = this;
 		rewrite.freeze();
+		this.rendered = true;
 		rewrite.rendering++;
 		try {
 			const { start, end, firstEdit, firstRemoval, children, data } = this;
